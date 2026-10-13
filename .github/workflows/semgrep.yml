@@ -1,0 +1,91 @@
+# Semgrep over the three repos this one pins as submodules: SR_Front (the
+# Expo / React Native app), ShadowRuler (the .NET game API) and SRMessage (the
+# .NET chat API).
+#
+# Each repo is scanned at the commit this repo pins it to, which is the code
+# that ships together. One job per repo, so a finding in one never hides the
+# others. A finding fails that repo's job. The findings are printed in the job's
+# log and kept as a SARIF file among the run's artifacts.
+#
+# Each of the three also runs this scan itself (its own
+# .github/workflows/semgrep.yml), on its own pushes, with its findings on its
+# own Security tab.
+#
+# If the submodule repos are private, the workflow's own token cannot read them.
+# Add a secret named SUBMODULES_TOKEN to this repo: a fine-grained personal
+# access token with read-only "Contents" on SR_Front, ShadowRuler and
+# SRMessage. Public repos need nothing.
+
+name: Semgrep
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Every Monday at 06:00 UTC, so new rules reach code nobody has touched.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: semgrep-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    name: Semgrep (${{ matrix.repo }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - repo: SR_Front
+            rules: p/default p/typescript p/react p/secrets p/dockerfile
+          - repo: ShadowRuler
+            rules: p/default p/csharp p/secrets p/dockerfile
+          - repo: SRMessage
+            rules: p/default p/csharp p/secrets p/dockerfile
+    steps:
+      - name: Check out with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          token: ${{ secrets.SUBMODULES_TOKEN }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Semgrep
+        run: python -m pip install --upgrade semgrep
+
+      # Run inside the submodule, so Semgrep reads that repo's own git index
+      # and .gitignore (node_modules, bin and obj are never scanned).
+      - name: Scan ${{ matrix.repo }}
+        working-directory: ${{ matrix.repo }}
+        env:
+          RULES: ${{ matrix.rules }}
+          SARIF: ${{ github.workspace }}/semgrep-${{ matrix.repo }}.sarif
+        run: |
+          config=()
+          for rule in $RULES; do config+=(--config "$rule"); done
+          semgrep scan "${config[@]}" \
+            --metrics=off \
+            --error \
+            --sarif-output="$SARIF" \
+            .
+
+      - name: Keep the findings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: semgrep-${{ matrix.repo }}
+          path: semgrep-${{ matrix.repo }}.sarif
+          if-no-files-found: ignore
+          retention-days: 30

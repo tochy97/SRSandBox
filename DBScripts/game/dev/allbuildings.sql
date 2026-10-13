@@ -32,7 +32,7 @@ DECLARE
     t text;
     -- In the order they are placed: the capital first, should a player be
     -- without one, then what matters most to have near it.
-    kinds text[] := ARRAY['c', 'rh', 'ah', 'b', 'gt', 'hc', 'at', 'wc', 'wt',
+    kinds text[] := ARRAY['c', 'rh', 'ah', 'b', 'gt', 'tc', 'hc', 'at', 'wc', 'wt',
                           'cf', 'cm', 'ce', 'cw', 'sh', 'st'];
     collectors text[] := ARRAY['cf', 'cm', 'ce', 'cw'];
     cap_x numeric;

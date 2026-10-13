@@ -19,8 +19,10 @@
 --
 -- Or run nothing: the API does both on its first start if the tables are not
 -- there -- see SRMessage.Infrastructure/Data/Schema.cs, which carries this file
--- inside it. This drops and rebuilds; on a database with talk in it, run only
--- the ALTERs you need.
+-- inside it. This drops and rebuilds, and every table is here whole, every
+-- column in its CREATE. A database with talk in it is never run through this:
+-- it takes what was added since it was made from the scripts in temp/ beside
+-- this file, each of which only adds and is safe to run again.
 -- =============================================================================
 
 -- Table: public.users
@@ -39,6 +41,10 @@ CREATE TABLE IF NOT EXISTS public.users
     name        text COLLATE pg_catalog."default" NOT NULL,
     first_seen  timestamp with time zone NOT NULL DEFAULT NOW(),
     last_seen   timestamp with time zone NOT NULL DEFAULT NOW(),
+    -- The bubble their words are drawn in: 'hearts', 'roses', 'skulls',
+    -- 'gold' or 'silver', or empty for the plain one. Theirs, so every message
+    -- they have said is drawn in whichever they wear now -- see ChatActions.
+    bubble      text COLLATE pg_catalog."default" NOT NULL DEFAULT '',
     CONSTRAINT users_pkey PRIMARY KEY (id)
 )
 
@@ -122,6 +128,21 @@ CREATE TABLE IF NOT EXISTS public.messages
     -- Capped at Message.MaxLength on the way in; the column is the backstop.
     content     text COLLATE pg_catalog."default" NOT NULL,
     sent_at     timestamp with time zone NOT NULL DEFAULT NOW(),
+    -- Taken back by whoever said it. Kept rather than dropped, so a report
+    -- made against it still points at something, but never shown again:
+    -- every read of the room, the inbox and the counts passes it over.
+    deleted_at  timestamp with time zone,
+    -- Where it was said from: the sender's address and the socket it came in
+    -- on ('http' for the plain call). Never handed to a client; written into
+    -- Reported.log when somebody reports it -- see ChatLog.
+    sender_ip         text COLLATE pg_catalog."default",
+    sender_connection text COLLATE pg_catalog."default",
+    -- The message it answers, quoting it: in the same room, and checked so on
+    -- the way in. Null for one that answers nothing. No foreign key: a message
+    -- is never dropped, only marked deleted, and a reply to one taken back
+    -- still stands, saying so -- see ChatRepository's reads, which join the
+    -- quoted words in only while they are still there.
+    reply_to    uuid,
     CONSTRAINT messages_pkey PRIMARY KEY (id),
     CONSTRAINT messages_room_fkey FOREIGN KEY (room_slug)
         REFERENCES public.rooms (slug)
@@ -132,6 +153,29 @@ CREATE TABLE IF NOT EXISTS public.messages
 TABLESPACE pg_default;
 
 ALTER TABLE IF EXISTS public.messages
+    OWNER to postgres;
+
+-- Table: public.message_likes
+--
+-- Who has liked what: one row a player a message, taken away again by
+-- unliking it. Gone with the message.
+
+DROP TABLE IF EXISTS public.message_likes CASCADE;
+
+CREATE TABLE IF NOT EXISTS public.message_likes
+(
+    message_id  uuid NOT NULL,
+    user_id     character(36) COLLATE pg_catalog."default" NOT NULL,
+    liked_at    timestamp with time zone NOT NULL DEFAULT NOW(),
+    CONSTRAINT message_likes_pkey PRIMARY KEY (message_id, user_id),
+    CONSTRAINT message_likes_message_fkey FOREIGN KEY (message_id)
+        REFERENCES public.messages (id)
+        ON DELETE CASCADE
+)
+
+TABLESPACE pg_default;
+
+ALTER TABLE IF EXISTS public.message_likes
     OWNER to postgres;
 
 -- Table: public.read_marks
@@ -165,29 +209,35 @@ TABLESPACE pg_default;
 ALTER TABLE IF EXISTS public.read_marks
     OWNER to postgres;
 
+-- Table: public.blocks
+--
+-- Who has blocked whom: one row a pair, taken away again by unblocking. While
+-- it stands, the blocker is handed what the blocked player says without its
+-- words, so a room shows only that they spoke, it is left out of the inbox
+-- and the counts, and a direct message between the two is refused, whichever
+-- of them writes. The blocked player is not told. Both ways gone when either
+-- deletes their account -- see ChatRepository.ForgetUserAsync.
+
+DROP TABLE IF EXISTS public.blocks CASCADE;
+
+CREATE TABLE IF NOT EXISTS public.blocks
+(
+    blocker_id  character(36) COLLATE pg_catalog."default" NOT NULL,
+    blocked_id  character(36) COLLATE pg_catalog."default" NOT NULL,
+    blocked_at  timestamp with time zone NOT NULL DEFAULT NOW(),
+    CONSTRAINT blocks_pkey PRIMARY KEY (blocker_id, blocked_id),
+    CONSTRAINT blocks_self_chk CHECK (blocker_id <> blocked_id)
+)
+
+TABLESPACE pg_default;
+
+ALTER TABLE IF EXISTS public.blocks
+    OWNER to postgres;
+
 -- Indexes
 -- A room's history is read newest first and scrolled back from a moment, which
 -- is the one query the table exists to answer.
 CREATE INDEX IF NOT EXISTS idx_messages_room_sent ON public.messages (room_slug, sent_at DESC);
 -- And a player's inbox is every dm room they are a member of.
 CREATE INDEX IF NOT EXISTS idx_room_members_user ON public.room_members (user_id);
-
--- =============================================================================
--- Standing
---
--- Everything above runs once, on a database with no tables -- see Schema.cs.
--- Everything below runs on every start, so a database made before a table
--- existed gets it without being rebuilt. Nothing here drops anything.
--- =============================================================================
-
-CREATE TABLE IF NOT EXISTS public.read_marks
-(
-    user_id     character(36) COLLATE pg_catalog."default" NOT NULL,
-    room_slug   text COLLATE pg_catalog."default" NOT NULL,
-    read_at     timestamp with time zone NOT NULL DEFAULT NOW(),
-    CONSTRAINT read_marks_pkey PRIMARY KEY (user_id, room_slug),
-    CONSTRAINT read_marks_room_fkey FOREIGN KEY (room_slug)
-        REFERENCES public.rooms (slug)
-        ON DELETE CASCADE
-);
 

@@ -1,10 +1,18 @@
 ﻿-- GenerateServer.sql
--- Inserts 869 Zones (169 grid + 500 resource + 200 outlaw), each with 1 Region,
+-- Inserts 5369 Zones (169 grid + 5000 resource + 200 outlaw), each with 1 Region,
 -- 5 Heroes, and one body of Troops.
 --
+-- A holding's heroes stand at ten times its level (ai_hero_factor): a level-70
+-- settlement's at 700, a level-10 node's at 100. The holding itself, its men,
+-- its camp and its heroes' ranks stay at its own level. A world made before
+-- this is brought up to it by DBScripts/temp/game20261125_aihero.sql.
+--
 -- ── GRID ZONES (169) ──────────────────────────────────────────────────────────
--- 13×13 grid covering the full map (4000 × 2000 tile coordinates).
--- One zone at the centre of each cell.
+-- 13×13 grid covering the full map (4000 × 4000 tile coordinates), every cell
+-- a square 4000/13 on a side: the longer side of the cells the 4000 × 2000 map
+-- was cut into before, 4000/13 by 2000/13. One zone at the centre of each cell: its footprint's
+-- middle on the cell's, so its X and Y, which are its corner, sit one under it
+-- (BaseLockMutations.Half; the map's BASE_TILES / 2).
 -- Ring depth determines level: outer edge = 10, centre cell = 70.
 --   ring = LEAST(col, row, 12-col, 12-row)
 --   level = (ring + 1) * 10
@@ -18,8 +26,8 @@
 -- named 'mh' or 'bg', so a good part of the map was generated as something no
 -- screen could name.
 --
--- ── RANDOM ZONES (500) ────────────────────────────────────────────────────────
--- Random tile coordinates (X ∈ [4, 3996], Y ∈ [4, 1996]).
+-- ── RANDOM ZONES (5000) ───────────────────────────────────────────────────────
+-- Random tile coordinates (X ∈ [4, 3996], Y ∈ [4, 3996]).
 -- Types are the resource nodes {rm, rw, re, rg, rm2, rf, re2, rg2}; each
 -- zone's Resource column matches its type, so a Metal Deposit carries metal.
 --
@@ -53,6 +61,8 @@
 --
 -- ── HEROES ───────────────────────────────────────────────────────────────────
 -- 5 heroes per zone, same level as their zone.
+-- Rank drawn for each hero from 4 to 7, except that a rogue army's and every
+-- level-70 zone's are all rank 7 (Zone.HeroRankFor, pg_temp.ai_hero_rank).
 -- Strength / Durability = 10 + (Level-1)*2
 -- Hp / MaxHp = 1500 + (Level-1)*300   (always 150x Strength see Hero.AttackAt)
 -- Types cycle:    warrior → mage → archer → knight → assassin
@@ -71,6 +81,17 @@
 -- neither means anything alone see Hero.TroopShare and Hero.TroopHpShare,
 -- which carry the working.
 
+-- The rank one of a zone's heroes is raised at, per Zone.HeroRankFor: drawn
+-- for each hero from 4 to 7 (Zone.LeastHeroRank to Hero.MaxRank), except that
+-- a rogue army's ('br') and anything at the top level (70, Hero.MaxLevel) are
+-- always 7. One rule for all three passes below. In pg_temp, so it lasts the
+-- session this script runs in and is gone after.
+CREATE OR REPLACE FUNCTION pg_temp.ai_hero_rank(kind TEXT, lvl INT) RETURNS INT
+LANGUAGE sql VOLATILE AS $f$
+    SELECT CASE WHEN kind = 'br' OR lvl >= 70 THEN 7
+                ELSE 4 + floor(random() * 4)::INT END
+$f$;
+
 DO $$
 DECLARE
     -- Grid loop
@@ -83,8 +104,11 @@ DECLARE
     factor          NUMERIC;
     tile_x          NUMERIC(6,2);
     tile_y          NUMERIC(6,2);
+    -- Square: the world is as tall as it is wide.
     cell_w          NUMERIC := 4000.0 / 13.0;
-    cell_h          NUMERIC := 2000.0 / 13.0;
+    cell_h          NUMERIC := 4000.0 / 13.0;
+    -- From a footprint's middle to its corner, which is what X and Y name.
+    half_foot       NUMERIC := 1.0;
 
     -- Zone
     zone_id         TEXT;
@@ -182,6 +206,10 @@ DECLARE
     h_strength      NUMERIC(8,2);
     h_durability    NUMERIC(8,2);
     h_hp            INT;
+    -- The level a holding's heroes stand at: ten times the holding's own. The
+    -- holding, its men, its camp and what it pays stay at its own level.
+    h_lvl           INT;
+    ai_hero_factor  CONSTANT INT := 10;
 
     -- Hero variety
     -- What a hero is built for. Kept in step with Hero.HeroTypes on the server,
@@ -209,6 +237,22 @@ DECLARE
     h_dur           NUMERIC(8,2);
     h_spd           NUMERIC(8,2);
     elements        TEXT[] := ARRAY['fire','water','earth','wind','lightning'];
+
+    -- One hero's rarity, and the roll it is drawn off, by the holding's level
+    -- (Hero.Rarity): under 20, one in ten silver and no gold; 20 to 49, a
+    -- quarter silver and a tenth gold; 50 and over, half silver and half gold,
+    -- and no bronze. It multiplies the share of his kind's stat he lends his
+    -- party (ArmyBuffs.Kinship) and colours his card.
+    h_roll          DOUBLE PRECISION;
+    h_rarity        TEXT;
+
+    -- A zone's five heroes' ranks, drawn before its row goes in (see
+    -- ai_hero_rank), and what they lend the party in the Power figure, per
+    -- PowerScale: each hero is one, and a twentieth more a pin (Gear.PerRank)
+    -- counted twice (PowerScale.GearWeight), on both sides of the product. A
+    -- bare party of five is five.
+    h_ranks         INT[];
+    lift_sum        NUMERIC;
 
     -- Troop stats
     t_count         INT;
@@ -260,8 +304,9 @@ BEGIN
             -- The whole grid is one type. See the notes at the top.
             zone_type := 'bh';
 
-            tile_x := ROUND((col + 0.5) * cell_w, 2);
-            tile_y := ROUND((row + 0.5) * cell_h, 2);
+            -- Its middle on the cell's middle.
+            tile_x := ROUND((col + 0.5) * cell_w - half_foot, 2);
+            tile_y := ROUND((row + 0.5) * cell_h - half_foot, 2);
             zone_id := gen_random_uuid()::TEXT;
 
             -- Generate zone name (ZoneNameGenerator)
@@ -273,9 +318,12 @@ BEGIN
 
             -- Hero / Troop stats for this level, worked out before the zone row
             -- goes in because its Power column is written from them.
-            h_strength   := 10 + (lvl - 1) * 2;
-            h_durability := 10 + (lvl - 1) * 2;
-            h_hp         := 1500 + (lvl - 1) * 300;
+            -- The heroes at ten times the holding's level (ai_hero_factor); the
+            -- holding, its men and its camp stay at its own.
+            h_lvl        := lvl * ai_hero_factor;
+            h_strength   := 10 + (h_lvl - 1) * 2;
+            h_durability := 10 + (h_lvl - 1) * 2;
+            h_hp         := 1500 + (h_lvl - 1) * 300;
             -- The room a holding of this level has, per Camp.MaxTroopsAt: 150
             -- and five men a level, 500 at level 70. Kept to Camp's own number, because a
             -- zone raised through the API gets it and so does a player's camp:
@@ -284,9 +332,19 @@ BEGIN
             -- how a player whose best hero was level 3 came to outrank a
             -- level-5 camp.
             t_count      := 155  + (lvl - 1) * 5;
-            t_strength   := h_strength * 0.07;
-            t_durability := h_strength * 0.07;
-            t_hp         := ROUND(h_hp * 0.6);
+            -- Off the holding's own level, as its heroes once were, not theirs.
+            t_strength   := (10 + (lvl - 1) * 2) * 0.07;
+            t_durability := (10 + (lvl - 1) * 2) * 0.07;
+            t_hp         := ROUND((1500 + (lvl - 1) * 300) * 0.6);
+
+            -- The five heroes' ranks, drawn now because the Power below is
+            -- written from them see lift_sum.
+            h_ranks  := ARRAY[]::INT[];
+            lift_sum := 0;
+            FOR hero_num IN 1..5 LOOP
+                h_ranks  := h_ranks || pg_temp.ai_hero_rank(zone_type, lvl);
+                lift_sum := lift_sum + 1 + 2 * 0.05 * h_ranks[hero_num];
+            END LOOP;
 
             INSERT INTO public."Zone" (
                 "Id","Name","Type","Resource",
@@ -312,8 +370,8 @@ BEGIN
                 -- under a quarter of what the same zone raised through the API
                 -- does.
                 ROUND(
-                    ((5 * h_strength) + t_strength * t_count)             -- what it lands
-                    * ((5 * h_hp)                                         -- heroes' health
+                    ((h_strength * lift_sum) + t_strength * t_count)      -- what it lands
+                    * ((h_hp * lift_sum)                                  -- heroes' health
                         + t_hp::NUMERIC * t_count                         -- the men's
                         + (5 * (100 + (lvl - 1) * 200)))                  -- the camp
                     / 200
@@ -372,19 +430,27 @@ BEGIN
                 h_dur  := ROUND(h_strength * (CASE WHEN h_type = 'defense' THEN fav ELSE les END), 2);
                 h_spd  := ROUND(2.0        * (CASE WHEN h_type = 'speed'   THEN fav ELSE les END), 2);
 
+                -- How rare he is, by the holding's level (see h_rarity above).
+                h_roll := random();
+                h_rarity := CASE
+                    WHEN lvl < 20 THEN CASE WHEN h_roll < 0.10 THEN 'silver' ELSE 'bronze' END
+                    WHEN lvl < 50 THEN CASE WHEN h_roll < 0.10 THEN 'gold' WHEN h_roll < 0.35 THEN 'silver' ELSE 'bronze' END
+                    ELSE CASE WHEN h_roll < 0.50 THEN 'gold' ELSE 'silver' END
+                END;
+
                 INSERT INTO public."Hero" (
                     "Id","ZoneId","Name","Type","Element","Status",
                     "Hp","HealTime","MaxHp","IsAI","IsRuler","Level","Experience",
-                    "Strength","Durability","Speed","SDLUpgradePoints","Position","Rank"
+                    "Strength","Durability","Speed","SDLUpgradePoints","Position","Rank","Rarity"
                 ) VALUES (
                     hero_id, zone_id, hero_name,
                     h_type,
                     elements[hero_num], 'active',
                     h_hp, 0, h_hp, TRUE,
                     CASE WHEN hero_num = 1 THEN TRUE ELSE FALSE END,
-                    lvl, 0,
+                    h_lvl, 0,
                     h_str, h_dur, h_spd, 0,
-                    hero_num, 0
+                    hero_num, h_ranks[hero_num], h_rarity
                 );
 
                 hero_count := hero_count + 1;
@@ -394,9 +460,9 @@ BEGIN
     END LOOP; -- row
 
 -- ═══════════════════════════════════════════════════════════════════════════════
--- PASS 2: 500 RANDOM RESOURCE ZONES (running total 669)
+-- PASS 2: 5000 RANDOM RESOURCE ZONES (running total 5169)
 -- ═══════════════════════════════════════════════════════════════════════════════
-    FOR rand_i IN 1..500 LOOP
+    FOR rand_i IN 1..5000 LOOP
 
         -- Type and Resource are drawn together so they always agree.
         res_i := (floor(random() * array_length(res_types, 1)) + 1)::INT;
@@ -424,7 +490,7 @@ BEGIN
 
         -- Random tile coords, buffered 4px from map edges
         tile_x := ROUND((floor(random() * 3992) + 4)::NUMERIC, 2);
-        tile_y := ROUND((floor(random() * 1992) + 4)::NUMERIC, 2);
+        tile_y := ROUND((floor(random() * 3992) + 4)::NUMERIC, 2);
         zone_id := gen_random_uuid()::TEXT;
 
         -- Generate zone name
@@ -452,13 +518,26 @@ BEGIN
         res_energy := CASE WHEN res_resources[res_i] = 'e' THEN res_stock ELSE 0 END;
 
         -- As above: worked out first, because Power is written from them.
-        h_strength   := 10 + (lvl - 1) * 2;
-        h_durability := 10 + (lvl - 1) * 2;
-        h_hp         := 1500 + (lvl - 1) * 300;
+        -- The heroes at ten times the holding's level (ai_hero_factor); the
+        -- holding, its men and its camp stay at its own.
+        h_lvl        := lvl * ai_hero_factor;
+        h_strength   := 10 + (h_lvl - 1) * 2;
+        h_durability := 10 + (h_lvl - 1) * 2;
+        h_hp         := 1500 + (h_lvl - 1) * 300;
         t_count      := 155  + (lvl - 1) * 5;
-        t_strength   := h_strength * 0.07;
-        t_durability := h_strength * 0.07;
-        t_hp         := ROUND(h_hp * 0.6);
+        -- Off the holding's own level, as its heroes once were, not theirs.
+        t_strength   := (10 + (lvl - 1) * 2) * 0.07;
+        t_durability := (10 + (lvl - 1) * 2) * 0.07;
+        t_hp         := ROUND((1500 + (lvl - 1) * 300) * 0.6);
+
+        -- The five heroes' ranks, drawn now because the Power below is
+        -- written from them see lift_sum.
+        h_ranks  := ARRAY[]::INT[];
+        lift_sum := 0;
+        FOR hero_num IN 1..5 LOOP
+            h_ranks  := h_ranks || pg_temp.ai_hero_rank(res_types[res_i], lvl);
+            lift_sum := lift_sum + 1 + 2 * 0.05 * h_ranks[hero_num];
+        END LOOP;
 
         INSERT INTO public."Zone" (
             "Id","Name","Type","Resource",
@@ -483,8 +562,8 @@ BEGIN
                 -- under a quarter of what the same zone raised through the API
                 -- does.
                 ROUND(
-                    ((5 * h_strength) + t_strength * t_count)             -- what it lands
-                    * ((5 * h_hp)                                         -- heroes' health
+                    ((h_strength * lift_sum) + t_strength * t_count)      -- what it lands
+                    * ((h_hp * lift_sum)                                  -- heroes' health
                         + t_hp::NUMERIC * t_count                         -- the men's
                         + (5 * (100 + (lvl - 1) * 200)))                  -- the camp
                     / 200
@@ -541,19 +620,27 @@ BEGIN
             h_dur  := ROUND(h_strength * (CASE WHEN h_type = 'defense' THEN fav ELSE les END), 2);
             h_spd  := ROUND(2.0        * (CASE WHEN h_type = 'speed'   THEN fav ELSE les END), 2);
 
+            -- How rare he is, by the holding's level (see h_rarity above).
+            h_roll := random();
+            h_rarity := CASE
+                WHEN lvl < 20 THEN CASE WHEN h_roll < 0.10 THEN 'silver' ELSE 'bronze' END
+                WHEN lvl < 50 THEN CASE WHEN h_roll < 0.10 THEN 'gold' WHEN h_roll < 0.35 THEN 'silver' ELSE 'bronze' END
+                ELSE CASE WHEN h_roll < 0.50 THEN 'gold' ELSE 'silver' END
+            END;
+
             INSERT INTO public."Hero" (
                 "Id","ZoneId","Name","Type","Element","Status",
                 "Hp","HealTime","MaxHp","IsAI","IsRuler","Level","Experience",
-                "Strength","Durability","Speed","SDLUpgradePoints","Position","Rank"
+                "Strength","Durability","Speed","SDLUpgradePoints","Position","Rank","Rarity"
             ) VALUES (
                 hero_id, zone_id, hero_name,
                 h_type,
                 elements[hero_num], 'active',
                 h_hp, 0, h_hp, TRUE,
                 CASE WHEN hero_num = 1 THEN TRUE ELSE FALSE END,
-                lvl, 0,
+                h_lvl, 0,
                 h_str, h_dur, h_spd, 0,
-                hero_num, 0
+                hero_num, h_ranks[hero_num], h_rarity
             );
 
             hero_count := hero_count + 1;
@@ -563,7 +650,7 @@ BEGIN
 
 -- ═══════════════════════════════════════════════════════════════════════════════
 -- PASS 3: 200 OUTLAW ZONES, levels 1-70, every level of both kinds present
--- (running total 869)
+-- (running total 5369)
 -- ═══════════════════════════════════════════════════════════════════════════════
     -- The guarantee has to fit. If somebody raises outlaw_max_lvl or drops
     -- outlaw_total without thinking, say so here rather than quietly leaving a
@@ -604,7 +691,7 @@ BEGIN
         -- Where it lands says nothing about how hard it is: these are outlaws
         -- hiding in the country, not part of its gradient.
         tile_x := ROUND((floor(random() * 3992) + 4)::NUMERIC, 2);
-        tile_y := ROUND((floor(random() * 1992) + 4)::NUMERIC, 2);
+        tile_y := ROUND((floor(random() * 3992) + 4)::NUMERIC, 2);
 
         zone_id := gen_random_uuid()::TEXT;
 
@@ -615,13 +702,26 @@ BEGIN
                        || zone_suffix;
 
         -- As above: worked out first, because Power is written from them.
-        h_strength   := 10 + (lvl - 1) * 2;
-        h_durability := 10 + (lvl - 1) * 2;
-        h_hp         := 1500 + (lvl - 1) * 300;
+        -- The heroes at ten times the holding's level (ai_hero_factor); the
+        -- holding, its men and its camp stay at its own.
+        h_lvl        := lvl * ai_hero_factor;
+        h_strength   := 10 + (h_lvl - 1) * 2;
+        h_durability := 10 + (h_lvl - 1) * 2;
+        h_hp         := 1500 + (h_lvl - 1) * 300;
         t_count      := 155  + (lvl - 1) * 5;
-        t_strength   := h_strength * 0.07;
-        t_durability := h_strength * 0.07;
-        t_hp         := ROUND(h_hp * 0.6);
+        -- Off the holding's own level, as its heroes once were, not theirs.
+        t_strength   := (10 + (lvl - 1) * 2) * 0.07;
+        t_durability := (10 + (lvl - 1) * 2) * 0.07;
+        t_hp         := ROUND((1500 + (lvl - 1) * 300) * 0.6);
+
+        -- The five heroes' ranks, drawn now because the Power below is
+        -- written from them see lift_sum. A rogue army's are all seven.
+        h_ranks  := ARRAY[]::INT[];
+        lift_sum := 0;
+        FOR hero_num IN 1..5 LOOP
+            h_ranks  := h_ranks || pg_temp.ai_hero_rank(zone_type, lvl);
+            lift_sum := lift_sum + 1 + 2 * 0.05 * h_ranks[hero_num];
+        END LOOP;
 
         INSERT INTO public."Zone" (
             "Id","Name","Type","Resource",
@@ -646,10 +746,11 @@ BEGIN
                 -- a formula the server had stopped using, and because the men
                 -- count on both sides of the product a seeded settlement read
                 -- under a quarter of what the same zone raised through the API
-                -- does.
+                -- does. The heroes' ranks lift their share of both, the way
+                -- PowerScale counts them see lift_sum.
                 ROUND(
-                    ((5 * h_strength) + t_strength * t_count)             -- what it lands
-                    * ((5 * h_hp)                                         -- heroes' health
+                    ((h_strength * lift_sum) + t_strength * t_count)      -- what it lands
+                    * ((h_hp * lift_sum)                                  -- heroes' health
                         + t_hp::NUMERIC * t_count                         -- the men's
                         + (5 * (100 + (lvl - 1) * 200)))                  -- the camp
                     / 200
@@ -707,19 +808,27 @@ BEGIN
             h_dur  := ROUND(h_strength * (CASE WHEN h_type = 'defense' THEN fav ELSE les END), 2);
             h_spd  := ROUND(2.0        * (CASE WHEN h_type = 'speed'   THEN fav ELSE les END), 2);
 
+            -- How rare he is, by the holding's level (see h_rarity above).
+            h_roll := random();
+            h_rarity := CASE
+                WHEN lvl < 20 THEN CASE WHEN h_roll < 0.10 THEN 'silver' ELSE 'bronze' END
+                WHEN lvl < 50 THEN CASE WHEN h_roll < 0.10 THEN 'gold' WHEN h_roll < 0.35 THEN 'silver' ELSE 'bronze' END
+                ELSE CASE WHEN h_roll < 0.50 THEN 'gold' ELSE 'silver' END
+            END;
+
             INSERT INTO public."Hero" (
                 "Id","ZoneId","Name","Type","Element","Status",
                 "Hp","HealTime","MaxHp","IsAI","IsRuler","Level","Experience",
-                "Strength","Durability","Speed","SDLUpgradePoints","Position","Rank"
+                "Strength","Durability","Speed","SDLUpgradePoints","Position","Rank","Rarity"
             ) VALUES (
                 hero_id, zone_id, hero_name,
                 h_type,
                 elements[hero_num], 'active',
                 h_hp, 0, h_hp, TRUE,
                 CASE WHEN hero_num = 1 THEN TRUE ELSE FALSE END,
-                lvl, 0,
+                h_lvl, 0,
                 h_str, h_dur, h_spd, 0,
-                hero_num, 0
+                hero_num, h_ranks[hero_num], h_rarity
             );
 
             hero_count := hero_count + 1;

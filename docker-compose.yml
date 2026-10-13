@@ -1,0 +1,118 @@
+# The whole game in containers, in production: the two APIs, a Postgres of
+# their own, and the app as a website.
+#
+#     docker compose up --build
+#
+# or ./docker.sh beside this, which checks the ports are free first, waits
+# until everything answers, and stops, follows and resets them too.
+#
+# Production as a server runs it: both APIs as Production (no development
+# logging, no schema browser), and the app built for production (expo export:
+# minified, no development warnings, no ad stand-in), served by nginx. Each on
+# the port the app already uses, so stop start.ps1's first; the ports are the
+# same:
+#
+#     web app    http://localhost:8081
+#     game API   http://localhost:5220/graphql
+#     chat API   http://localhost:50776
+#     Postgres   localhost:5433, user postgres (not 5432: that is this
+#                machine's own, which this one stands apart from)
+#
+# The web app calls the APIs at the addresses app.json's extra.endpoints keeps
+# for production; while those are empty, at the host the page was opened from,
+# which here is this machine (see SR_Front/app.config.js). API_URL and CHAT_URL
+# set them for this build instead. They are fixed when the app is built, so a
+# change to them wants a rebuild (./docker.sh does one every time).
+#
+# The databases main, game_0 and chat_0 are made and built by the services on
+# their first start. What the services write (logs, pictures, the rooms'
+# record) and the database itself are kept in named volumes, so they outlive
+# the containers; `docker compose down -v` throws them away.
+#
+# The password and the game's signing key are read from the environment, or a
+# .env file beside this one, and have stand-ins for running it here. Set both
+# for anything other people can reach.
+
+name: shadowruler
+
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-shadowruler}
+    volumes:
+      # Postgres 18's image keeps its data under /var/lib/postgresql, a folder
+      # per major version inside it, rather than in .../data.
+      - db:/var/lib/postgresql
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  game:
+    build:
+      context: .
+      dockerfile: ShadowRuler/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      Servers__Default: game_0
+      # No "Include Error Detail" here, as on any server: it puts rows' data
+      # into the errors.
+      Servers__Accounts: Host=db;Port=5432;Database=main;Username=postgres;Password=${POSTGRES_PASSWORD:-shadowruler}
+      Servers__Worlds__game_0: Host=db;Port=5432;Database=game_0;Username=postgres;Password=${POSTGRES_PASSWORD:-shadowruler}
+      Jwt__Key: ${JWT_KEY:-local-docker-signing-key-change-me-0123456789}
+      # The mail server, where there is one (see SMTP.md). Without a host,
+      # letters are written under /data/logs/mail instead of sent.
+      Smtp__Host: ${SMTP_HOST:-}
+      Smtp__User: ${SMTP_USER:-}
+      Smtp__Password: ${SMTP_PASSWORD:-}
+    volumes:
+      - game:/data
+    ports:
+      - "5220:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  chat:
+    build:
+      context: .
+      dockerfile: SRMessage/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__DefaultConnection: Host=db;Port=5432;Database=chat_0;Username=postgres;Password=${POSTGRES_PASSWORD:-shadowruler}
+    volumes:
+      - chat:/data
+    ports:
+      - "50776:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    build:
+      context: SR_Front
+      args:
+        APP_ENV: production
+        API_URL: ${API_URL:-}
+        CHAT_URL: ${CHAT_URL:-}
+    # 8081: one of the two origins the game API takes a page's calls from (the
+    # other, 8082, is start.ps1's Metro).
+    ports:
+      - "8081:80"
+    depends_on:
+      - game
+      - chat
+    restart: unless-stopped
+
+volumes:
+  db:
+  game:
+  chat:

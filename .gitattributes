@@ -1,0 +1,4 @@
+# Shell scripts keep LF line endings on every checkout. With core.autocrlf on, a
+# Windows checkout would otherwise write them with CRLF, and bash stops on the
+# first line with "$'\r': command not found".
+*.sh text eol=lf

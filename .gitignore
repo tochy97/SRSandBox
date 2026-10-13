@@ -16,4 +16,11 @@
 /game/
 /chat/
 /pics/
+/LiveLogs/
+# DBScripts/temp is not here on purpose: every change to a database has its
+# script there, named for the database and the day, and they are committed.
 COMMIT_MESSAGES.md
+# Any log, wherever a run leaves one: a build's output, or a server's written
+# outside game/ and chat/. Two at the root went in with 63c3aef once, and had to
+# be taken out again.
+*.log

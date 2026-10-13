@@ -1,0 +1,26 @@
+# What the two images are built from, and nothing else: ShadowRuler/Dockerfile
+# and SRMessage/Dockerfile both build from here, the sandbox's root, because
+# their database scripts are kept in DBScripts. Everything is left out first and
+# what they need is let back in, so the app's node_modules, the builds, the logs
+# and the pictures are never sent at all.
+*
+!DBScripts/game/main.sql
+!DBScripts/game/game.sql
+!DBScripts/chat/chat.sql
+!ShadowRuler/ShadowRuler.API
+!ShadowRuler/ShadowRuler.Models
+!SRMessage/SRMessage.API
+!SRMessage/SRMessage.Core
+!SRMessage/SRMessage.Infrastructure
+
+# Builds and what a running service wrote, from inside the folders let in.
+**/bin
+**/obj
+**/Logs
+ShadowRuler/ShadowRuler.API/Storage
+
+# And the secrets, which are this machine's and never go into an image: the
+# mail password, and the game's connection string (the Dockerfile writes an
+# empty Secrets.json in its place).
+ShadowRuler/ShadowRuler.API/smtp.local.json
+ShadowRuler/ShadowRuler.Models/Shared/Secrets.json

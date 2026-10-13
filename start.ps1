@@ -9,12 +9,23 @@
       install   dotnet restore for both APIs, npm install for the app
       build     each API published into a folder of its own beside this
                 script, and the app type-checked
-      start     each in a window of its own, with the commands the project
-                is meant to be started with:
+      start     each in a window of its own, in development, with the
+                commands the project is meant to be started with:
 
         ShadowRuler   dotnet run --project ShadowRuler.API --launch-profile http
         SRMessage     dotnet run --project SRMessage.API
-        SR_Front      npx expo start --no-dev --minify --clear
+        SR_Front      npx expo start --clear --port 8082
+
+    Development throughout: both APIs as Development (ASPNETCORE_ENVIRONMENT),
+    and the app as a development bundle (its warnings, its error screens,
+    __DEV__) built for the development servers (APP_ENV=development, which
+    picks app.json's extra.endpoints.development; empty, as they are, is this
+    PC). docker.sh is the same game in production, in containers, on the same
+    ports for the two APIs, so for those it is one or the other.
+
+    The app on 8082, not Metro's own 8081: that is where docker.sh and web.sh
+    serve the production website, so the development one stands beside it
+    rather than in its way. The game API takes a page's calls from both.
 
     What the sandbox holds once it has been run:
 
@@ -108,8 +119,10 @@ $services = @(
         Build   = "dotnet publish ShadowRuler.API -c Debug -o `"$gameBuild`" --nologo -v q"
         Start   = "dotnet run --project ShadowRuler.API --launch-profile http"
         Port    = 5220
-        # What the window it runs in is told before it starts.
+        # What the window it runs in is told before it starts. Development
+        # said outright, though the launch profile says it too.
         Env     = @{
+            "ASPNETCORE_ENVIRONMENT" = "Development"
             "Logs__Path"      = (Join-Path $gameDir "logs")
             "Pictures__Root"  = $picsDir
         }
@@ -124,6 +137,7 @@ $services = @(
         Start   = "dotnet run --project SRMessage.API"
         Port    = 50776
         Env     = @{
+            "ASPNETCORE_ENVIRONMENT" = "Development"
             "Logs__Path" = (Join-Path $chatDir "logs")
         }
     },
@@ -143,9 +157,17 @@ $services = @(
         # of red in the middle of a clean build is a thing people stop to
         # read. This runs the same compiler the same way, quietly.
         Build   = "node node_modules/typescript/bin/tsc --noEmit"
-        Start   = "npx expo start --no-dev --minify --clear"
-        Port    = 8081
-        Env     = @{}
+        # A development bundle. --clear because the app's config, its servers'
+        # addresses among it, is baked into the bundle when Metro starts, and a
+        # cached one would keep the last run's. On 8082 see the top: Metro and
+        # the website it serves are both there, and a phone's Expo Go finds it
+        # there from the QR code.
+        Start   = "npx expo start --clear --port 8082"
+        Port    = 8082
+        # The development servers' addresses see SR_Front/app.config.js.
+        Env     = @{
+            "APP_ENV" = "development"
+        }
     }
 )
 
@@ -214,6 +236,7 @@ Write-Host "ShadowRuler sandbox, at $root" -ForegroundColor Cyan
 
 # ── what is already up ───────────────────────────────────────────────────
 $toRun = @()
+$leftAlone = $false
 foreach ($s in $wanted) {
     if (-not (Test-Path $s.Path)) {
         Write-Host ("  {0,-12} no folder at {1}" -f $s.Name, $s.Path) -ForegroundColor Red
@@ -221,9 +244,15 @@ foreach ($s in $wanted) {
     }
     if (Test-PortBusy $s.Port) {
         Write-Host ("  {0,-12} already up on {1}, left alone" -f $s.Name, $s.Port) -ForegroundColor DarkYellow
+        $leftAlone = $true
         continue
     }
     $toRun += $s
+}
+# What is on a port may not be this script's at all: docker.sh's containers
+# run the same game, in production, on the same ports.
+if ($leftAlone) {
+    Write-Host "  (Or docker.sh's containers, in production: bash docker.sh down stops them.)" -ForegroundColor DarkGray
 }
 if ($toRun.Count -eq 0) {
     Write-Host ""
@@ -331,7 +360,7 @@ foreach ($s in $toRun) {
 Write-Host ""
 Write-Host "  Game API   http://localhost:5220/graphql" -ForegroundColor DarkGray
 Write-Host "  Chat API   http://localhost:50776" -ForegroundColor DarkGray
-Write-Host "  App        http://localhost:8081" -ForegroundColor DarkGray
+Write-Host "  App        http://localhost:8082" -ForegroundColor DarkGray
 Write-Host ""
 Write-Host "  game\build, game\logs\<date>, chat\build, chat\logs\<date>, chat\logs\rooms\<date>, pics" -ForegroundColor DarkGray
 Write-Host ""
