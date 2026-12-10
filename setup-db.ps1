@@ -6,10 +6,10 @@
 .DESCRIPTION
     Runs, in this order and each against its own database:
 
-        DBScripts\game\main.sql            -> the accounts directory  (main)
-        DBScripts\game\game.sql            -> the world               (game_0)
-        DBScripts\game\GenerateServer.sql  -> the world's map, onto it (game_0)
-        DBScripts\chat\chat.sql            -> the world's chat        (chat_0)
+        SRDocuments\DBScripts\game\main.sql            -> the accounts directory  (main)
+        SRDocuments\DBScripts\game\game.sql            -> the world               (game_0)
+        SRDocuments\DBScripts\game\GenerateServer.sql  -> the world's map, onto it (game_0)
+        SRDocuments\DBScripts\chat\chat.sql            -> the world's chat        (chat_0)
 
     Where each goes, and how to sign in to it, is read from the two APIs' own
     settings rather than written down a second time here:
@@ -65,7 +65,7 @@ if (-not $root) { $root = "D:\src\SRSandBox" }
 
 # ── where everything is ───────────────────────────────────────────────────
 
-$scripts = Join-Path $root "DBScripts"
+$scripts = Join-Path $root "SRDocuments\DBScripts"
 $gameSettings = Join-Path $root "ShadowRuler\ShadowRuler.API\appsettings.json"
 $chatSettings = Join-Path $root "SRMessage\SRMessage.API\appsettings.json"
 

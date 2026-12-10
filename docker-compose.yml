@@ -71,6 +71,11 @@ services:
       Smtp__Host: ${SMTP_HOST:-}
       Smtp__User: ${SMTP_USER:-}
       Smtp__Password: ${SMTP_PASSWORD:-}
+      # Admin accounts (see AdminAccess): their key, and the chat's own, with
+      # where this server reaches the chat. Both keys empty is no admin door.
+      Admin__Key: ${ADMIN_KEY:-}
+      Chat__Url: http://chat:8080
+      Chat__AdminKey: ${CHAT_ADMIN_KEY:-}
     volumes:
       - game:/data
     ports:
@@ -87,6 +92,10 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       ConnectionStrings__DefaultConnection: Host=db;Port=5432;Database=chat_0;Username=postgres;Password=${POSTGRES_PASSWORD:-shadowruler}
+      Admin__Key: ${CHAT_ADMIN_KEY:-}
+      # The game's signing key, the same one: the chat checks players' session
+      # tokens with it (see its Caller).
+      Jwt__Key: ${JWT_KEY:-local-docker-signing-key-change-me-0123456789}
     volumes:
       - chat:/data
     ports:
